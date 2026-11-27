@@ -108,12 +108,15 @@ Key settings to review:
 | `monitors.auth.known_ssh_sources` | Tailscale CGNAT | Add your usual client IPs/CIDRs (e.g. the LAN) |
 | `monitors.auth.restricted_login_users` | `[]` | SSH logins by these users are CRITICAL unless they match `login_windows` |
 | `monitors.auth.login_windows` | `[]` | `{user, source, days: [sun], hours: [start, end)}` (UTC) when a restricted login is expected |
+| `monitors.process.routine_root_origins` | systemd, cron, sudo, apt/dpkg, MOTD, sysstat, containerd-shim/runc | A new root process started by one of these (globs) is INFO, not CRITICAL |
+| `monitors.process.transparent_parents` | shells, run-parts, env, timeout, nice, ionice, flock, xargs | Wrappers skipped when finding what started a root process |
 | `monitors.process.skip_known_container_processes` | `true` | New processes inside known containers don't alert (shell checks still apply) |
 | `alerts.dedup_window_seconds` | `300` | Cooldown between alerts with the same rule and subject |
 | `alerts.retention_days` | `90` | Alert history kept in the DB; `0` = forever |
 | `monitors.exec.enabled` | `false` | ExecMonitor; needs the auditd rule below |
 | `monitors.exec.public_containers` | `[]` | Internet-facing containers: app-started shells/downloaders are CRITICAL, and their processes are never exempt from new-process alerts |
 | `monitors.exec.temp_exec_allow` | `[]` | Globs of programs allowed to run from `/tmp`, `/var/tmp`, `/dev/shm` |
+| `monitors.exec.container_exec_allow` | `[]` | Exact commands a public container's app may run, `"container: command line"` (globs), e.g. `"immich_server: /bin/sh -c node --version"`. Narrower than Mark Expected, which allows every run of that program |
 | `ollama.enabled` | `false` | Enable local Ollama AI scoring |
 | `ollama.url` | `http://localhost:11434/api/generate` | Ollama generate endpoint |
 | `ollama.model` | `qwen3:1.7b` | Model to use (must be pulled in Ollama) |
@@ -249,7 +252,7 @@ The `rule_id` is `tripwire_<filename>` (one per file), so dedup and cooldowns ar
 
 | rule_id | Severity | Monitor | Trigger |
 |---|---|---|---|
-| `new_root_process` | CRITICAL | Process | Root process not in baseline |
+| `new_root_process` | CRITICAL (INFO if routine) | Process | Root process not in baseline |
 | `suspicious_shell_spawn` | CRITICAL | Process | Shell spawned by web/MCP process |
 | `reverse_shell` | CRITICAL | Exec, Process | Shell with stdio (or its parent's) on one network socket |
 | `new_process` | INFO | Process | Any new non-kernel process not in baseline |
@@ -563,10 +566,11 @@ sudo -u otheruser sudo id
 
 ### ProcessMonitor
 
-**`new_root_process` (CRITICAL)** — a root process not in baseline; detected within 30 s:
+**`new_root_process` (CRITICAL, or INFO when routine)** — a root process not in baseline; detected within 30 s. cop walks up its parents, skipping shells and wrappers (`transparent_parents`), to the program that started it. If that is routine (`routine_root_origins`: systemd units/timers, cron, apt/dpkg, MOTD, sysstat, container healthchecks, sudo) the alert is INFO: logged, no message. A new unit or cron job is PersistenceMonitor's alert, and each sudo is AuthMonitor's. Anything else, or a chain that can't be read, is CRITICAL. The message says `Started by: <origin> (parent < grandparent ...)`.
 ```bash
-sudo /usr/bin/sleep 300 &
+sudo /usr/bin/sleep 300 &        # INFO: started by sudo
 sudo kill $!
+sudo python3 -c "import subprocess; subprocess.run(['/usr/bin/sleep', '60'])"   # CRITICAL: started by python3
 ```
 
 **`suspicious_shell_spawn` (CRITICAL)** — shell spawned by python3/caddy/node (suspicious parent list):

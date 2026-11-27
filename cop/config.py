@@ -33,6 +33,22 @@ class ProcessMonitorConfig:
         default_factory=lambda: ["bash", "sh", "zsh", "dash", "fish"]
     )
     ignored_process_names: list[str] = field(default_factory=list)
+    # A new root process is CRITICAL unless what started it is routine. Walk up
+    # the parents, skipping these wrappers, to the first real program (globs).
+    transparent_parents: list[str] = field(default_factory=lambda: [
+        "sh", "bash", "dash", "zsh", "run-parts", "env", "timeout", "nice", "ionice", "flock", "xargs",
+    ])
+    # If that program is one of these, the alert is INFO (logged, no message):
+    # systemd units and timers (a new unit is PersistenceMonitor's job), cron,
+    # apt/dpkg, MOTD scripts, sysstat, container healthchecks / docker exec
+    # (containerd-shim, runc), and sudo (AuthMonitor already reports each sudo).
+    # Anything else (e.g. a root process under smbd or sshd) stays CRITICAL,
+    # and so does a chain that can't be read.
+    routine_root_origins: list[str] = field(default_factory=lambda: [
+        "systemd", "(*)", "cron", "sudo", "apt", "apt-get", "apt-helper", "apt.systemd.dai",
+        "unattended-upgr", "dpkg", "needrestart", "packagekitd", "update-motd-upd", "50-motd-news",
+        "sa1", "sa2", "containerd-shim*", "runc*",
+    ])
     # Processes inside a known container (by name, from the Docker baseline or
     # monitors.docker.known_containers) don't raise new_process/new_root_process.
     # Reverse-shell and suspicious-shell checks still apply to them.
@@ -260,6 +276,9 @@ class ExecMonitorConfig:
     ])
     temp_dirs: list[str] = field(default_factory=lambda: ["/tmp/", "/var/tmp/", "/dev/shm/"])
     temp_exec_allow: list[str] = field(default_factory=list)  # globs on the exe path
+    # Exact commands a public container's app may run, as "container: command line"
+    # (globs). Narrower than Mark Expected, which allows every run of that program.
+    container_exec_allow: list[str] = field(default_factory=list)
     rules_check_interval_seconds: int = 60
 
 

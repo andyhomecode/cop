@@ -67,6 +67,11 @@ monitors:
       - fish
     # Short-lived cron/daemon processes that won't be running during 'cop learn'
     ignored_process_names: []
+    # New root processes are INFO when started by one of these (globs), else CRITICAL:
+    # routine_root_origins: [systemd, "(*)", cron, sudo, apt, apt-get, apt-helper, apt.systemd.dai,
+    #                        unattended-upgr, dpkg, needrestart, packagekitd, update-motd-upd,
+    #                        50-motd-news, sa1, sa2, "containerd-shim*", "runc*"]
+    # transparent_parents: [sh, bash, dash, zsh, run-parts, env, timeout, nice, ionice, flock, xargs]
     # Examples:
     #   - my-cron-job     # runs briefly at night
     #   - snapshotd       # btrfs snapshot daemon
@@ -208,6 +213,7 @@ monitors:
       # - my-reverse-proxy
       # - my-web-app
     temp_exec_allow: []   # globs of programs allowed to run from /tmp, /var/tmp, /dev/shm
+    container_exec_allow: []   # exact "container: command line" (globs) a public container's app may run
 
   resource:
     enabled: true

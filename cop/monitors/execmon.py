@@ -318,7 +318,9 @@ class ExecMonitor(BaseMonitor):
             chain = self._ancestors(ev["ppid"])
             app = next((c for c in chain if c != "?" and not self._is_infra(c) and c not in self._shells), None)
             key = f"{container}:{self._command_name(ev)}"
-            if app and key not in self._approvals.get("container_exec", set()):
+            allowed = any(fnmatch.fnmatchcase(f"{container}: {cmdline}", pat)
+                          for pat in self._config.container_exec_allow)
+            if app and not allowed and key not in self._approvals.get("container_exec", set()):
                 await self._alerts.fire(Alert(
                     rule_id="container_suspicious_exec",
                     severity=Severity.CRITICAL,

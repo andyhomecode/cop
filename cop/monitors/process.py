@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import os
 import re
 import time
@@ -10,7 +11,7 @@ import psutil
 
 from cop.alerts import Alert, Severity
 from cop.containers import ContainerNames, container_id_for_pid
-from cop.procinfo import stdio_on_one_inet_socket
+from cop.procinfo import proc_stat, stdio_on_one_inet_socket
 from cop.monitors.base import BaseMonitor
 
 if TYPE_CHECKING:
@@ -198,6 +199,7 @@ class ProcessMonitor(BaseMonitor):
                     "exe": info.get("exe"),
                     "cmdline": " ".join(info.get("cmdline") or []),
                     "username": info.get("username"),
+                    "ppid": info.get("ppid"),
                     "ppid_name": ppid_name,
                 })
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -206,6 +208,35 @@ class ProcessMonitor(BaseMonitor):
 
     def _is_reverse_shell(self, pid: int) -> bool:
         return stdio_on_one_inet_socket(pid)
+
+    def _origin(self, proc: dict, limit: int = 10) -> tuple[str | None, list[str]]:
+        """(first parent that isn't a shell/wrapper, the parent chain). Origin is
+        None when the chain can't be read (parent already gone)."""
+        chain: list[str] = []
+        pid = proc.get("ppid")
+        if not pid:
+            # no ppid recorded: only the parent's name to go on
+            name = proc.get("ppid_name")
+            if name and not self._matches(name, self._config.transparent_parents):
+                return name, [name]
+            return None, [name or "?"]
+        for _ in range(limit):
+            info = proc_stat(pid)
+            if info is None:
+                chain.append("?")
+                return None, chain
+            comm, parent = info
+            chain.append(comm)
+            if not self._matches(comm, self._config.transparent_parents):
+                return comm, chain
+            if parent <= 0:
+                break
+            pid = parent
+        return None, chain
+
+    @staticmethod
+    def _matches(name: str, patterns: list[str]) -> bool:
+        return any(name == p or fnmatch.fnmatchcase(name, p) for p in patterns)
 
     async def _alert_new_process(self, proc: dict) -> None:
         if self._is_reverse_shell(proc["pid"]):
@@ -236,17 +267,21 @@ class ProcessMonitor(BaseMonitor):
                 context=proc,
             ))
         elif proc.get("username") in ("root", "0"):
+            origin, chain = self._origin(proc)
+            routine = origin is not None and self._matches(origin, self._config.routine_root_origins)
             await self._alerts.fire(Alert(
                 rule_id="new_root_process",
-                severity=Severity.CRITICAL,
+                severity=Severity.INFO if routine else Severity.CRITICAL,
                 title=f"New root process: {proc['name']}" + (f" [{proc['container']}]" if proc.get("container") else ""),
                 message=(
                     f"New root process: {proc['name']} (pid {proc['pid']})\n"
                     f"Not in baseline. Parent: {proc.get('ppid_name', '?')}\n"
+                    f"Started by: {origin or 'unknown'} ({' < '.join(chain)})"
+                    + (" — routine" if routine else "") + "\n"
                     f"CMD: {proc.get('cmdline', '')}"
                 ),
                 source_monitor=self.name,
-                context=proc,
+                context={**proc, "origin": origin, "parents": chain},
             ))
         else:
             await self._alerts.fire(Alert(
